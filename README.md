@@ -92,6 +92,11 @@ the realized output against the quoted `executablePrice`.
 **Multichain.** Pass `chain` (`base` / `polygon` / `arbitrum`, or CAIP-2 `eip155:8453/137/42161`) — the
 agent quotes on that chain and pays on the same chain.
 
+> **Just want the tools in your own agent?** The same two endpoints are available as a drop-in MCP
+> server — no forking required. Add **[`@getplexa/mcp`](https://www.npmjs.com/package/@getplexa/mcp)**
+> to any MCP client (Claude Desktop, Cursor, …) with `npx -y @getplexa/mcp`. This repo is the deeper,
+> end-to-end example; the MCP server is the fastest way to start calling Plexa.
+
 ---
 
 ## Safety
