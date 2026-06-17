@@ -1,0 +1,13 @@
+# secrets — NEVER commit (R01/D1)
+.env
+.env.*
+*.key
+*.pem
+# runtime
+node_modules/
+dist/
+*.log
+runs/
+# os
+.DS_Store
+!.env.example
