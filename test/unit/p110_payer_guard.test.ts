@@ -6,6 +6,9 @@
  * после 307 отправил подпись второй раз; бюджет агента видел константу, а не
  * подписанную сумму. Здесь его случаи воспроизведены с нуля, на 127.0.0.1, без денег.
  *
+ * Буквы случаев — по таблице проверяющего (его приложение 17.12): A–L. Свои
+ * случаи, которых в его таблице нет, — X1, X2.
+ *
  * Подписанное проверяется дважды: по вызовам `signTypedData` аккаунта (что ушло
  * подписывающему) и по восстановлению подписи на сервере (что реально подписано).
  * Цена /v1/quote — 20 000 атомарных USDC ($0.02), /v1/pretrade/check — 50 000 ($0.05).
@@ -80,14 +83,7 @@ describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () =>
     expect(s).toMatchObject({ chainId: 8453, asset: USDC_BASE, value: 20000n });
   });
 
-  it("B: no 402 → nothing is signed, the quote passes through", async () => {
-    const { plexa, signs } = await clientFor(() => ({ status: 200, body: QUOTE_RESULT }));
-    const q = await plexa.quote("0xA", "0xB", "1");
-    expect(q.amountOut).toBe("42");
-    expect(signs).toHaveLength(0);
-  });
-
-  it("C: Polygon offer first, Base second → pays on the configured chain (Base)", async () => {
+  it("B: Polygon offer first, Base second → pays on the configured chain (Base)", async () => {
     const { plexa, signs } = await clientFor(
       payThenServe([offer(POLYGON, USDC_POLYGON, "20000"), offer(BASE, USDC_BASE, "20000")], QUOTE_RESULT),
     );
@@ -95,6 +91,12 @@ describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () =>
     expect(signs).toHaveLength(1);
     const s = await whatWasSigned(fake!.paid()[0]!.signature!);
     expect(s).toMatchObject({ chainId: 8453, asset: USDC_BASE, value: 20000n });
+  });
+
+  it("C: no offer on the configured chain → refused, nothing signed", async () => {
+    const { plexa, signs } = await clientFor(payThenServe([offer(POLYGON, USDC_POLYGON, "20000")], QUOTE_RESULT));
+    await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow();
+    expect(signs).toHaveLength(0);
   });
 
   it("D: server asks $50 (50 000 000) for a $0.02 route → refused BEFORE signing, with a clear reason", async () => {
@@ -121,10 +123,16 @@ describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () =>
     expect(s).toMatchObject({ chainId: 8453, asset: USDC_BASE, value: 20000n });
   });
 
-  it("G: no offer on the configured chain → refused, nothing signed", async () => {
-    const { plexa, signs } = await clientFor(payThenServe([offer(POLYGON, USDC_POLYGON, "20000")], QUOTE_RESULT));
-    await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow();
-    expect(signs).toHaveLength(0);
+  it("G: paid request answered 402 again → one signature only, an error (no retry loop)", async () => {
+    const challenge = b64(challengeV2([offer(BASE, USDC_BASE, "20000")]));
+    const { plexa, signs } = await clientFor(() => ({
+      status: 402,
+      headers: { "PAYMENT-REQUIRED": challenge },
+      body: {},
+    }));
+    await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow(/402/);
+    expect(signs).toHaveLength(1);
+    expect(fake!.paid()).toHaveLength(1);
   });
 
   it("H: HTTP 200 whose body is a payment-required object → an error, not a quote", async () => {
@@ -159,19 +167,14 @@ describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () =>
     expect(fake!.seen.some((s) => s.path === "/v1/redirected")).toBe(false);
   });
 
-  it("K: paid request answered 402 again → one signature only, an error (no retry loop)", async () => {
-    const challenge = b64(challengeV2([offer(BASE, USDC_BASE, "20000")]));
-    const { plexa, signs } = await clientFor(() => ({
-      status: 402,
-      headers: { "PAYMENT-REQUIRED": challenge },
-      body: {},
-    }));
-    await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow(/402/);
-    expect(signs).toHaveLength(1);
-    expect(fake!.paid()).toHaveLength(1);
+  it("X1: no 402 → nothing is signed, the quote passes through", async () => {
+    const { plexa, signs } = await clientFor(() => ({ status: 200, body: QUOTE_RESULT }));
+    const q = await plexa.quote("0xA", "0xB", "1");
+    expect(q.amountOut).toBe("42");
+    expect(signs).toHaveLength(0);
   });
 
-  it("L: malformed PAYMENT-REQUIRED header → refused, nothing signed", async () => {
+  it("X2: malformed PAYMENT-REQUIRED header → refused, nothing signed", async () => {
     const { plexa, signs } = await clientFor(() => ({
       status: 402,
       headers: { "PAYMENT-REQUIRED": "%%% not base64 %%%" },
