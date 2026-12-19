@@ -41,6 +41,9 @@ export interface AgentChainConfig {
   alchemyHost: string;
   /** public fallback RPC (rate-limited; keyed URL preferred) */
   publicRpc: string;
+  /** native USDC — Circle, https://developers.circle.com/stablecoins/usdc-contract-addresses
+   *  (re-read 2026-12-19); P110: the only token the payer signs for, checked at startup
+   *  against @x402/evm DEFAULT_STABLECOINS */
   usdc: Address;
   venues: SwapVenues;
   /** R09: addresses confirmed on-chain for this chain? */

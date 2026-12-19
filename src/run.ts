@@ -23,8 +23,6 @@ import { Budget, BudgetExceeded } from "./budget.js";
 import { bpsError, usdcToUsd, usdcReceived } from "./reconcile.js";
 import { executeSwap, minOut, NotExecutable } from "./swap.js";
 
-const PLEXA_PRETRADE_USD = 0.05;
-const PLEXA_QUOTE_USD = 0.02;
 const SLIPPAGE_BPS = Number(process.env.SLIPPAGE_BPS ?? "300"); // market-move buffer for live swap
 
 const pctl = (xs: number[], p: number): number => {
@@ -55,13 +53,15 @@ async function main() {
   // (the engine modules only use the common surface) — same pattern as Plexa rpc.ts.
   const pub = createPublicClient({ chain: viemChain, transport: http(cfg.rpcUrl) }) as unknown as PublicClient;
   const wallet = createWalletClient({ chain: viemChain, transport: http(cfg.rpcUrl), account }) as unknown as WalletClient;
+  const budget = new Budget(cfg.budgetUsd);
   const plexa = makePlexaClient({
     baseUrl: cfg.plexaBaseUrl,
     account,
     chain: cfg.chain,
     payNetworkCaip2: `eip155:${cfg.chainCfg.chainId}`, // pay on the chain we operate on
+    usdc: cfg.usdc, // P110: the only token the payer signs for
+    budget, // P110: guarded against and charged with the SIGNED amount, not a constant
   });
-  const budget = new Budget(cfg.budgetUsd);
   const friction: string[] = [];
 
   console.log(`agent=${account.address}  chain=${cfg.chain}  plexa=${cfg.plexaBaseUrl}  budget=$${cfg.budgetUsd}`);
@@ -90,14 +90,13 @@ async function main() {
         decision = { action: "swap_warn", warn: true, reason: "pretrade base-only — gate SKIPPED on this chain; operator-vetted dust" };
         row.verdict = "n/a(base-only)"; row.confidence = "n/a";
       } else {
-        budget.guard(PLEXA_PRETRADE_USD, `pretrade ${d.symbol}`);
         try {
           const t0 = performance.now();
           const pt = await plexa.pretradeCheck(d.address, "1");
           plexaLatencyMs.push(performance.now() - t0); // TD-4
           verdict = pt.verdict; confidence = pt.confidence;
-          budget.record(PLEXA_PRETRADE_USD, `pretrade ${d.symbol}`); // settled only on 200
         } catch (e) {
+          if (e instanceof BudgetExceeded) throw e; // hard stop, not a per-token skip
           friction.push(`pretrade ${d.symbol} failed: ${(e as Error).message}`);
           verdict = undefined; // M6 → skip
         }
@@ -114,11 +113,9 @@ async function main() {
       if (decision.warn) console.warn(`[WARN] ${d.symbol}: ${decision.reason}`);
 
       // 2) sell-side executable price (Plexa /v1/quote, dust→USDC, full balance)
-      budget.guard(PLEXA_QUOTE_USD, `quote ${d.symbol}`);
       const tq = performance.now();
       const q = await plexa.quote(d.address, cfg.usdc, String(humanBal));
       plexaLatencyMs.push(performance.now() - tq); // TD-4
-      budget.record(PLEXA_QUOTE_USD, `quote ${d.symbol}`);
       const expectedOut = BigInt(q.amountOut);
       row.expectedUSDC = usdcToUsd(expectedOut);
 
