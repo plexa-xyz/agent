@@ -24,7 +24,10 @@ export const USDC_BASE: Address = getAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54
 export const USDC_POLYGON: Address = getAddress("0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359");
 /** «чужой токен» — любой адрес, который не USDC. */
 export const FOREIGN_TOKEN: Address = getAddress("0x1111111111111111111111111111111111111111");
-const PAY_TO: Address = getAddress("0x2222222222222222222222222222222222222222");
+/** получатель в предложениях этого сервера («наш» адрес Plexa в тестах) */
+export const PAY_TO: Address = getAddress("0x2222222222222222222222222222222222222222");
+/** другой получатель — для тела v1, которое спорит с заголовком (случай K проверяющего) */
+export const OTHER_PAY_TO: Address = getAddress("0x3333333333333333333333333333333333333333");
 
 export type Caip2 = `eip155:${number}`;
 
@@ -51,7 +54,7 @@ export function challengeV2(accepts: unknown[]) {
 }
 
 /** 402 первой версии: требования в теле, сеть простым именем (как в x402 v1). */
-export function challengeV1(network: string) {
+export function challengeV1(network: string, over: { amount?: string; payTo?: Address } = {}) {
   return {
     x402Version: 1,
     error: "Payment required",
@@ -59,11 +62,11 @@ export function challengeV1(network: string) {
       {
         scheme: "exact",
         network,
-        maxAmountRequired: "20000",
+        maxAmountRequired: over.amount ?? "20000",
         resource: "http://127.0.0.1/v1/quote",
         description: "fake",
         mimeType: "application/json",
-        payTo: PAY_TO,
+        payTo: over.payTo ?? PAY_TO,
         maxTimeoutSeconds: 60,
         asset: USDC_BASE,
         extra: { name: "USD Coin", version: "2" },
@@ -73,6 +76,19 @@ export function challengeV1(network: string) {
 }
 
 export const b64 = (x: unknown): string => Buffer.from(JSON.stringify(x)).toString("base64");
+
+/**
+ * Заголовок `PAYMENT-RESPONSE` — итог расчёта. Поля — по типу `SettleResponse` в
+ * `@x402/core` 2.15.0 (src/types/facilitator.ts): success, errorReason, payer,
+ * transaction, network; кодировка — base64 от JSON (`encodePaymentResponseHeader`).
+ */
+export function settleHeader(success: boolean, network: Caip2 = "eip155:8453"): string {
+  return b64(
+    success
+      ? { success: true, payer: PAYER, transaction: `0x${"ab".repeat(32)}`, network }
+      : { success: false, errorReason: "insufficient_funds", payer: PAYER, transaction: "", network },
+  );
+}
 
 export interface Seen {
   method: string;
@@ -130,11 +146,18 @@ export async function startFakeServer(handler: Handler): Promise<FakeServer> {
   };
 }
 
-/** Обычный сценарий: без подписи — 402 с этими предложениями, с подписью — 200. */
-export function payThenServe(accepts: unknown[], result: unknown = { amountOut: "42" }): Handler {
+/**
+ * Обычный сценарий: без подписи — 402 с этими предложениями, с подписью — 200
+ * (с заголовками `paidHeaders`, например `PAYMENT-RESPONSE`).
+ */
+export function payThenServe(
+  accepts: unknown[],
+  result: unknown = { amountOut: "42" },
+  paidHeaders: Record<string, string> = {},
+): Handler {
   return (req) =>
     req.signature
-      ? { status: 200, body: result }
+      ? { status: 200, headers: paidHeaders, body: result }
       : { status: 402, headers: { "PAYMENT-REQUIRED": b64(challengeV2(accepts)) }, body: {} };
 }
 

@@ -28,8 +28,11 @@ import {
   challengeV2,
   b64,
   payThenServe,
+  settleHeader,
   startFakeServer,
   whatWasSigned,
+  PAY_TO,
+  OTHER_PAY_TO,
   type FakeServer,
   type Handler,
   type Reply,
@@ -74,8 +77,10 @@ async function clientFor(handler: Handler, budget?: Budget) {
 }
 
 describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () => {
-  it("A: one USDC offer on Base at the route price → signs exactly that once, returns the quote", async () => {
-    const { plexa, signs } = await clientFor(payThenServe([offer(BASE, USDC_BASE, "20000")], QUOTE_RESULT));
+  it("A: one USDC offer on Base at the route price, 200 + PAYMENT-RESPONSE → signs exactly that once, returns the quote", async () => {
+    const { plexa, signs } = await clientFor(
+      payThenServe([offer(BASE, USDC_BASE, "20000")], QUOTE_RESULT, { "PAYMENT-RESPONSE": settleHeader(true) }),
+    );
     const q = await plexa.quote("0xA", "0xB", "1");
     expect(q.amountOut).toBe("42");
     expect(signs).toHaveLength(1);
@@ -123,16 +128,26 @@ describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () =>
     expect(s).toMatchObject({ chainId: 8453, asset: USDC_BASE, value: 20000n });
   });
 
-  it("G: paid request answered 402 again → one signature only, an error (no retry loop)", async () => {
+  it("G: paid request answered 402 again with PAYMENT-RESPONSE success:false → one signature, an exception (no retry)", async () => {
     const challenge = b64(challengeV2([offer(BASE, USDC_BASE, "20000")]));
-    const { plexa, signs } = await clientFor(() => ({
-      status: 402,
-      headers: { "PAYMENT-REQUIRED": challenge },
-      body: {},
-    }));
-    await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow(/402/);
-    expect(signs).toHaveLength(1);
-    expect(fake!.paid()).toHaveLength(1);
+    // his G: the settle failed; also with the challenge repeated, and with the challenge alone (our former K)
+    const answersToThePaidRequest: Array<Record<string, string>> = [
+      { "PAYMENT-RESPONSE": settleHeader(false) },
+      { "PAYMENT-RESPONSE": settleHeader(false), "PAYMENT-REQUIRED": challenge },
+      { "PAYMENT-REQUIRED": challenge },
+    ];
+    for (const headers of answersToThePaidRequest) {
+      const { plexa, signs } = await clientFor((req): Reply =>
+        req.signature
+          ? { status: 402, headers, body: {} }
+          : { status: 402, headers: { "PAYMENT-REQUIRED": challenge }, body: {} },
+      );
+      await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow(/HTTP 402/);
+      expect(signs).toHaveLength(1);
+      expect(fake!.paid()).toHaveLength(1);
+      await fake!.close();
+      fake = undefined;
+    }
   });
 
   it("H: HTTP 200 whose body is a payment-required object → an error, not a quote", async () => {
@@ -145,6 +160,8 @@ describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () =>
   });
 
   it("I: x402 version 1 challenge → refused (as before), and the text says the VERSION is unsupported", async () => {
+    // His table records the text observed before P110 («does not offer payment on eip155:8453»);
+    // his finding 5 calls that text misleading. The refusal is kept, the text is the new one by design.
     for (const network of ["base", "eip155:8453"]) {
       const { plexa, signs } = await clientFor(() => ({ status: 402, body: challengeV1(network) }));
       await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow(/version 1.*not supported/i);
@@ -154,17 +171,54 @@ describe("P110 · payer guard (agent, class 1, fake server on 127.0.0.1)", () =>
     }
   });
 
-  it("J: 307 after payment → not followed; the signature leaves exactly once", async () => {
+  it("J: 307 to /elsewhere after payment → not followed; the signature leaves exactly once", async () => {
     const challenge = b64(challengeV2([offer(BASE, USDC_BASE, "20000")]));
     const { plexa, signs } = await clientFor((req): Reply => {
-      if (req.path === "/v1/redirected") return { status: 200, body: QUOTE_RESULT };
+      if (req.path === "/elsewhere") return { status: 200, body: QUOTE_RESULT };
       if (!req.signature) return { status: 402, headers: { "PAYMENT-REQUIRED": challenge }, body: {} };
-      return { status: 307, headers: { location: "/v1/redirected" } };
+      return { status: 307, headers: { location: "/elsewhere" } };
     });
     await expect(plexa.quote("0xA", "0xB", "1")).rejects.toThrow(/redirect|307/i);
     expect(signs).toHaveLength(1);
     expect(fake!.paid()).toHaveLength(1);
-    expect(fake!.seen.some((s) => s.path === "/v1/redirected")).toBe(false);
+    expect(fake!.seen.some((s) => s.path === "/elsewhere")).toBe(false);
+  });
+
+  it("K: PAYMENT-REQUIRED offers 20 000 to us, the v1 body offers 90 000 to someone else → the header offer is paid", async () => {
+    const header = b64(challengeV2([offer(BASE, USDC_BASE, "20000")]));
+    for (const v1network of ["base", "eip155:8453"]) {
+      const body = challengeV1(v1network, { amount: "90000", payTo: OTHER_PAY_TO });
+      const { plexa, signs } = await clientFor((req): Reply =>
+        req.signature ? { status: 200, body: QUOTE_RESULT } : { status: 402, headers: { "PAYMENT-REQUIRED": header }, body },
+      );
+      const q = await plexa.quote("0xA", "0xB", "1");
+      expect(q.amountOut).toBe("42");
+      expect(signs).toHaveLength(1);
+      expect(fake!.paid()).toHaveLength(1);
+      const s = await whatWasSigned(fake!.paid()[0]!.signature!);
+      expect(s).toEqual({ chainId: 8453, asset: USDC_BASE, value: 20000n, to: PAY_TO });
+      await fake!.close();
+      fake = undefined;
+    }
+  });
+
+  it("L: like B, but without payNetworkCaip2 → the payer is not built: nothing reaches the server, nothing is signed", async () => {
+    fake = await startFakeServer(
+      payThenServe([offer(POLYGON, USDC_POLYGON, "20000"), offer(BASE, USDC_BASE, "20000")], QUOTE_RESULT),
+    );
+    const { account, signs } = countingAccount();
+    // a JS caller or a config without CHAIN can omit the field the type requires
+    const opts = { baseUrl: fake.url, account, usdc: USDC_BASE } as unknown as Parameters<typeof makePlexaClient>[0];
+    let outcome: unknown;
+    try {
+      outcome = await makePlexaClient(opts).quote("0xA", "0xB", "1"); // before P110: paid the first offer (Polygon)
+    } catch (e) {
+      outcome = e;
+    }
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(/payNetworkCaip2/);
+    expect(fake.seen).toHaveLength(0);
+    expect(signs).toHaveLength(0);
   });
 
   it("X1: no 402 → nothing is signed, the quote passes through", async () => {
