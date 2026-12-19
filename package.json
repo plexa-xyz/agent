@@ -32,9 +32,9 @@
     "consolidate": "tsx src/run.ts"
   },
   "dependencies": {
-    "@x402/core": "^2.14.0",
-    "@x402/evm": "^2.14.0",
-    "@x402/fetch": "^2.14.0",
+    "@x402/core": "2.15.0",
+    "@x402/evm": "2.15.0",
+    "@x402/fetch": "2.15.0",
     "viem": "^2.21.0"
   },
   "devDependencies": {
