@@ -90,7 +90,9 @@ const res = await pay(`${baseUrl}/v1/quote`, { method: "POST", body: JSON.string
 > **Why the guard (P110, 2026-12).** An external conformance review showed that the earlier sketch
 > (`registerExactEvmScheme` + "first offer on my chain") signs whatever a server's `402` asks for: $50
 > instead of $0.02, a token that is not USDC, and a second copy of the payment after a `307`. The
-> budget now checks and records the amount actually signed, not a constant price.
+> budget now checks and records the amount actually signed, not a constant price. The findings came
+> from an independent review with [x402-conformance](https://github.com/atsp-protocol/x402-conformance)
+> (Ryan Gillespie, Optitransfer).
 
 **Executing the swap from the quote.** Plexa's `/v1/quote` response includes a `route.legs[]` array with
 the per-leg `dex`, `pool`, `feePips` (Uni v3) / `stable` (Aerodrome) and token path. The agent uses that
