@@ -75,13 +75,22 @@ on a `402 Payment Required` the client reads the payment requirements, signs a U
 on-chain** (settle-before-serve). Plexa never sees your key; your wallet signs locally.
 
 ```ts
-// plexa-client.ts (sketch)
-const client = new x402Client(selectPaymentNetwork); // pay on the chain you operate on
-registerExactEvmScheme(client, { signer: account });
-const pay = wrapFetchWithPayment(fetch, client);
-const res = await pay(`${baseUrl}/v1/quote`, { method: "POST", body: JSON.stringify(body) });
-// 402 → sign USDC → retry → 200, all handled inside `pay`.
+// plexa-client.ts (sketch) — sign ONLY what you agreed to pay (payer-guard.ts)
+const guard = { network: "eip155:8453", usdc: USDC_BASE, maxAtomic: 20_000n, route: "/v1/quote" };
+const client = new x402Client();                           // default: first offer the policy kept
+client.register(guard.network, new ExactEvmScheme(account)); // x402 v2, your chain only
+client.registerPolicy(guardPolicy(guard));                  // USDC of your chain, ≤ the route price
+const http = new x402HTTPClient(client)
+  .onPaymentRequired(async ({ paymentRequired }) => { assertPayable(paymentRequired, guard); }); // refuse before signing
+const pay = wrapFetchWithPayment(fetch, http);
+const res = await pay(`${baseUrl}/v1/quote`, { method: "POST", body: JSON.stringify(body), redirect: "manual" });
+// 402 → check → sign USDC → retry → 200. A 3xx, or a 200 that is a payment request, is an error.
 ```
+
+> **Why the guard (P110, 2026-12).** An external conformance review showed that the earlier sketch
+> (`registerExactEvmScheme` + "first offer on my chain") signs whatever a server's `402` asks for: $50
+> instead of $0.02, a token that is not USDC, and a second copy of the payment after a `307`. The
+> budget now checks and records the amount actually signed, not a constant price.
 
 **Executing the swap from the quote.** Plexa's `/v1/quote` response includes a `route.legs[]` array with
 the per-leg `dex`, `pool`, `feePips` (Uni v3) / `stable` (Aerodrome) and token path. The agent uses that
@@ -115,6 +124,7 @@ agent quotes on that chain and pays on the same chain.
 src/
   run.ts          orchestrator: discover dust -> pretrade -> quote -> swap -> reconcile
   plexa-client.ts x402 client of the Plexa API (the integration surface)
+  payer-guard.ts  what the wallet agrees to sign (USDC of CHAIN, ≤ route price)
   chains.ts       per-chain config (RPC, USDC, swap venues)
   discovery.ts    wallet balance discovery      dust.ts       dust filter
   policy.ts       verdict -> action gate         swap.ts       approve + simulate + send
